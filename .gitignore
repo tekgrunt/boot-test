@@ -1,2 +1,3 @@
-# Runtime marker files
+# Runtime marker files and local settings
 .claude/.onboarded
+.claude/settings.local.json
