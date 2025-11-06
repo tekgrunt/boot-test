@@ -1,12 +1,15 @@
 {
-  "name": "limacharlie-skills",
+  "name": "lc-market",
   "owner": {
     "name": "LimaCharlie"
   },
+  "description": "LimaCharlie plugin marketplace for Claude Code",
+  "version": "1.0.0",
+  "pluginRoot": "plugins",
   "plugins": [
     {
       "name": "limacharlie-skills",
-      "source": "./plugins/limacharlie-skills",
+      "source": "./limacharlie-skills",
       "description": "Comprehensive collection of 20 specialized Skills for LimaCharlie's SecOps Cloud Platform covering detection rules, threat hunting, incident response, cloud security, and more"
     }
   ]

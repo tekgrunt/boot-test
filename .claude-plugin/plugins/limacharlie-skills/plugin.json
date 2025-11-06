@@ -22,7 +22,10 @@
   "mcpServers": {
     "limacharlie": {
       "type": "http",
-      "url": "https://mcp.limacharlie.io/mcp"
+      "url": "https://mcp.limacharlie.io/mcp",
+      "headers": {
+        "Authorization": "Bearer ${LC_API_TOKEN}"
+      }
     }
   }
 }
