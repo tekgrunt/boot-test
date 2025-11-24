@@ -24,7 +24,7 @@
       "type": "http",
       "url": "https://mcp.limacharlie.io/mcp",
       "headers": {
-        "Authorization": "Bearer ${LC_API_TOKEN}"
+        "Authorization": "Bearer ef07d245-f0ed-4283-b6b7-d9dbd1903373"
       }
     }
   }

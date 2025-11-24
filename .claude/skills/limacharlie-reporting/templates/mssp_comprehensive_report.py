@@ -1,19 +1,22 @@
 #!/usr/bin/env python3
 """
-Comprehensive MSSP Report Template
-Generates detailed operational and security reports for MSSP clients
+Comprehensive Organization Report Template
+Generates detailed operational and security reports for organizations
 """
 
 from limacharlie import Manager
 import time
 import json
+import os
+import sys
 from datetime import datetime, timezone, timedelta
 from collections import defaultdict, Counter
+from jinja2 import Environment, FileSystemLoader
 
 
 def generate_mssp_report(oid, time_range_days=7, output_format='html'):
     """
-    Generate a comprehensive MSSP report
+    Generate a comprehensive organization report
 
     Args:
         oid: Organization ID
@@ -29,7 +32,7 @@ def generate_mssp_report(oid, time_range_days=7, output_format='html'):
     end_time = int(time.time())
     start_time = end_time - (time_range_days * 24 * 3600)
 
-    print(f"Generating comprehensive MSSP report for {time_range_days} days...")
+    print(f"Generating comprehensive organization report for {time_range_days} days...")
     print(f"Time range: {datetime.fromtimestamp(start_time, tz=timezone.utc)} to {datetime.fromtimestamp(end_time, tz=timezone.utc)}")
 
     # Collect data
@@ -231,24 +234,16 @@ def generate_mssp_report(oid, time_range_days=7, output_format='html'):
                 if start_date <= date <= end_date:
                     filtered_usage[date] = stats
 
-            # Calculate trends
+            # Calculate trends - combined timeline for Mermaid charts
             event_timeline = []
-            output_timeline = []
-            detection_eval_timeline = []
 
             for date in sorted(filtered_usage.keys()):
                 stats = filtered_usage[date]
                 event_timeline.append({
                     'date': date,
-                    'events': stats.get('sensor_events', 0)
-                })
-                output_timeline.append({
-                    'date': date,
-                    'gb': round(stats.get('output_bytes_tx', 0) / (1024**3), 2)
-                })
-                detection_eval_timeline.append({
-                    'date': date,
-                    'evaluations': stats.get('replay_num_evals', 0)
+                    'events': stats.get('sensor_events', 0),
+                    'evaluations': stats.get('replay_num_evals', 0),
+                    'output_gb': round(stats.get('output_bytes_tx', 0) / (1024**3), 3)
                 })
 
             # Latest day stats
@@ -269,9 +264,7 @@ def generate_mssp_report(oid, time_range_days=7, output_format='html'):
                     'peak_sensors': latest_stats.get('sensor_watermark', 0)
                 },
                 'timeline': {
-                    'events': event_timeline,
-                    'output': output_timeline,
-                    'detection_evals': detection_eval_timeline
+                    'events': event_timeline  # Combined timeline with all metrics
                 },
                 'totals': {
                     'total_events': sum(s.get('sensor_events', 0) for s in filtered_usage.values()),
@@ -287,17 +280,19 @@ def generate_mssp_report(oid, time_range_days=7, output_format='html'):
     print("[5/9] Analyzing D&R rules...")
     try:
         rules = m.rules()
-        rule_list = []
-        for namespace, rule_content in rules.items():
-            rule_list.append({
-                'namespace': namespace,
-                'has_detect': 'detect' in str(rule_content),
-                'has_respond': 'respond' in str(rule_content)
-            })
+        namespace_counts = defaultdict(int)
+
+        for rule_path in rules.keys():
+            # Extract namespace from rule path (e.g., "namespace/rule_name")
+            if '/' in rule_path:
+                namespace = rule_path.split('/')[0]
+            else:
+                namespace = 'general'
+            namespace_counts[namespace] += 1
 
         data['dr_rules'] = {
             'total': len(rules),
-            'namespaces': len(rules),
+            'by_namespace': dict(namespace_counts),
             'sample_rules': list(rules.keys())[:10]
         }
     except Exception as e:
@@ -318,8 +313,15 @@ def generate_mssp_report(oid, time_range_days=7, output_format='html'):
     print("[7/9] Checking outputs...")
     try:
         outputs = m.outputs()
+        output_types = defaultdict(int)
+
+        for output_name, output_config in outputs.items():
+            output_type = output_config.get('module', 'unknown') if isinstance(output_config, dict) else 'unknown'
+            output_types[output_type] += 1
+
         data['outputs'] = {
             'total': len(outputs),
+            'by_type': dict(output_types),
             'output_names': list(outputs.keys())[:10]
         }
     except Exception as e:
@@ -368,618 +370,68 @@ def generate_mssp_report(oid, time_range_days=7, output_format='html'):
     # Format output
     if output_format == 'json':
         return json.dumps(data, indent=2)
-    elif output_format == 'markdown':
-        return format_markdown(data)
-    else:  # html
-        return format_html(data)
+    else:
+        return render_report(data, output_format)
 
 
-def format_markdown(data):
-    """Format data as Markdown report"""
-    md = []
-    md.append("# LimaCharlie Comprehensive MSSP Report\n")
+def render_report(data, output_format='html'):
+    """
+    Render report using Jinja2 templates with Mermaid charts
 
-    # Metadata
-    meta = data['report_metadata']
-    md.append(f"**Generated**: {meta['generated_at']}")
-    md.append(f"**Time Range**: {meta['start_date']} to {meta['end_date']} ({meta['time_range_days']} days)\n")
+    Args:
+        data: Dictionary of report data
+        output_format: 'html', 'markdown', or 'pdf'
 
-    # Organization
-    org = data['org_info']
-    md.append("## 📋 Organization Overview")
-    md.append(f"- **Name**: {org.get('name', 'N/A')}")
-    md.append(f"- **Organization ID**: {org.get('oid', 'N/A')}")
-    md.append(f"- **Sensor Quota**: {org.get('sensor_quota', 'N/A')}")
-    md.append(f"- **Current Sensor Version**: {org.get('sensor_version', 'N/A')}\n")
+    Returns:
+        Rendered report as string (or bytes for PDF)
+    """
+    # For PDF, first render as HTML then convert
+    template_format = 'html' if output_format == 'pdf' else output_format
 
-    # Sensors
-    sensors = data['sensor_stats']
-    md.append("## 💻 Sensor Health")
-    md.append(f"- **Total Sensors**: {sensors['total']}")
-    md.append(f"- **Online**: {sensors['online']} ({sensors['online_percentage']}%)")
-    md.append(f"- **Offline**: {sensors['offline']}\n")
-
-    if sensors.get('by_platform'):
-        md.append("### Platform Distribution")
-        md.append("| Platform | Total | Online | Offline |")
-        md.append("|----------|-------|--------|---------|")
-        for platform, total in sorted(sensors['by_platform'].items(), key=lambda x: x[1], reverse=True):
-            online = sensors['online_by_platform'].get(platform, 0)
-            offline = total - online
-            md.append(f"| {platform} | {total} | {online} | {offline} |")
-        md.append("")
-
-        # Add extension platform details if available
-        if sensors.get('numeric_platform_info'):
-            md.append("### Extension/Adapter Sensors")
-            md.append("*Note: Numeric platform codes represent cloud integrations and extension sensors*")
-            md.append("")
-            for platform_code, hostnames in sorted(sensors['numeric_platform_info'].items(), key=lambda x: len(x[1]), reverse=True):
-                md.append(f"- **Platform {platform_code}**: {', '.join(hostnames[:5])}")
-            md.append("")
-
-    # Detections
-    det = data['detection_summary']
-    md.append("## 🔒 Security Detections")
-    md.append(f"- **Total Detections**: {det.get('total', 0)}")
-    md.append(f"- **Average per Day**: {det.get('avg_per_day', 0)}\n")
-
-    if det.get('by_category'):
-        md.append("### Detection Categories")
-        for cat, count in sorted(det['by_category'].items(), key=lambda x: x[1], reverse=True):
-            md.append(f"- **{cat}**: {count}")
-        md.append("")
-
-    if det.get('top_rules'):
-        md.append("### Top Detection Rules")
-        md.append("| Rule | Count |")
-        md.append("|------|-------|")
-        for rule, count in det['top_rules'][:10]:
-            rule_name = rule[:60] + '...' if len(rule) > 60 else rule
-            md.append(f"| {rule_name} | {count} |")
-        md.append("")
-
-    if det.get('by_day'):
-        md.append("### Detection Timeline")
-        md.append("| Date | Detections |")
-        md.append("|------|-----------|")
-        for date, count in sorted(det['by_day'].items()):
-            md.append(f"| {date} | {count} |")
-        md.append("")
-
-    # Usage
-    if 'usage_summary' in data and 'error' not in data['usage_summary']:
-        usage = data['usage_summary']
-        md.append("## 📈 Usage Statistics")
-        md.append(f"**Period**: {usage.get('date_range', 'N/A')}\n")
-
-        md.append("### Totals")
-        totals = usage.get('totals', {})
-        md.append(f"- **Total Events**: {totals.get('total_events', 0):,}")
-        md.append(f"- **Total Evaluations**: {totals.get('total_evaluations', 0):,}")
-        md.append(f"- **Total Output**: {totals.get('total_output_gb', 0)} GB\n")
-
-        if usage['timeline'].get('events'):
-            md.append("### Event Volume Timeline")
-            md.append("| Date | Events |")
-            md.append("|------|--------|")
-            for entry in usage['timeline']['events'][-7:]:  # Last 7 days
-                md.append(f"| {entry['date']} | {entry['events']:,} |")
-            md.append("")
-
-    # D&R Rules
-    if 'dr_rules' in data and 'error' not in data['dr_rules']:
-        md.append("## 🛡️ Detection & Response Rules")
-        dr = data['dr_rules']
-        md.append(f"- **Total Rules**: {dr.get('total', 0)}")
-        md.append(f"- **Rule Namespaces**: {dr.get('namespaces', 0)}\n")
-
-    # False Positives
-    if 'false_positives' in data and 'error' not in data['false_positives']:
-        fp = data['false_positives']
-        md.append("## ✅ False Positive Suppression")
-        md.append(f"- **FP Rules**: {fp.get('total', 0)}\n")
-
-    # Configuration
-    config = data.get('config_summary', {})
-    md.append("## ⚙️ Configuration")
-    md.append(f"- **Users**: {config.get('users', 'N/A')}")
-    md.append(f"- **API Keys**: {config.get('api_keys', 'N/A')}")
-    if 'outputs' in data:
-        md.append(f"- **Outputs**: {data['outputs'].get('total', 'N/A')}")
-    if 'tags' in data:
-        md.append(f"- **Tags**: {data['tags'].get('total', 'N/A')}\n")
-
-    md.append("---")
-    md.append("*Generated by LimaCharlie MSSP Reporting Skill*")
-
-    return '\n'.join(md)
-
-
-def format_html(data):
-    """Format data as enhanced HTML report with charts"""
-
-    meta = data['report_metadata']
-    org = data['org_info']
-    sensors = data['sensor_stats']
-    det = data['detection_summary']
-    config = data.get('config_summary', {})
-
-    # Prepare chart data
-    event_chart_data = []
-    detection_chart_data = []
-
-    if 'usage_summary' in data and 'error' not in data['usage_summary']:
-        usage = data['usage_summary']
-        if usage['timeline'].get('events'):
-            event_chart_data = json.dumps([
-                {'date': e['date'], 'value': e['events']}
-                for e in usage['timeline']['events']
-            ])
-
-    if det.get('by_day'):
-        detection_chart_data = json.dumps([
-            {'date': date, 'value': count}
-            for date, count in sorted(det['by_day'].items())
-        ])
-
-    html = f"""<!DOCTYPE html>
-<html>
-<head>
-    <meta charset="UTF-8">
-    <title>LimaCharlie MSSP Report - {org.get('name', 'N/A')}</title>
-    <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.0/dist/chart.umd.min.js"></script>
-    <style>
-        body {{
-            font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Arial, sans-serif;
-            line-height: 1.6;
-            max-width: 1400px;
-            margin: 0 auto;
-            padding: 20px;
-            background: #f5f5f5;
-        }}
-        .header {{
-            background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
-            color: white;
-            padding: 30px;
-            border-radius: 8px;
-            margin-bottom: 20px;
-        }}
-        .header h1 {{
-            margin: 0 0 10px 0;
-        }}
-        .metadata {{
-            opacity: 0.9;
-            font-size: 0.9em;
-        }}
-        .card {{
-            background: white;
-            border-radius: 8px;
-            padding: 20px;
-            margin-bottom: 20px;
-            box-shadow: 0 2px 4px rgba(0,0,0,0.1);
-        }}
-        .card h2 {{
-            margin-top: 0;
-            color: #333;
-            border-bottom: 2px solid #667eea;
-            padding-bottom: 10px;
-        }}
-        .stats-grid {{
-            display: grid;
-            grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
-            gap: 15px;
-            margin: 15px 0;
-        }}
-        .stat-box {{
-            background: #f8f9fa;
-            padding: 15px;
-            border-radius: 6px;
-            border-left: 4px solid #667eea;
-        }}
-        .stat-label {{
-            color: #666;
-            font-size: 0.85em;
-            text-transform: uppercase;
-            letter-spacing: 0.5px;
-        }}
-        .stat-value {{
-            font-size: 1.8em;
-            font-weight: bold;
-            color: #333;
-            margin-top: 5px;
-        }}
-        .status-good {{ border-left-color: #28a745; }}
-        .status-warning {{ border-left-color: #ffc107; }}
-        .status-danger {{ border-left-color: #dc3545; }}
-        table {{
-            width: 100%;
-            border-collapse: collapse;
-            margin: 15px 0;
-        }}
-        th, td {{
-            padding: 10px;
-            text-align: left;
-            border-bottom: 1px solid #ddd;
-        }}
-        th {{
-            background: #f8f9fa;
-            font-weight: 600;
-        }}
-        .chart-container {{
-            position: relative;
-            height: 300px;
-            margin: 20px 0;
-        }}
-        .footer {{
-            text-align: center;
-            color: #666;
-            font-size: 0.9em;
-            margin-top: 30px;
-            padding-top: 20px;
-            border-top: 1px solid #ddd;
-        }}
-        .alert {{
-            padding: 12px;
-            border-radius: 4px;
-            margin: 10px 0;
-        }}
-        .alert-warning {{
-            background: #fff3cd;
-            border-left: 4px solid #ffc107;
-            color: #856404;
-        }}
-        .alert-danger {{
-            background: #f8d7da;
-            border-left: 4px solid #dc3545;
-            color: #721c24;
-        }}
-        .two-column {{
-            display: grid;
-            grid-template-columns: 1fr 1fr;
-            gap: 20px;
-        }}
-        @media (max-width: 768px) {{
-            .two-column {{
-                grid-template-columns: 1fr;
-            }}
-        }}
-    </style>
-</head>
-<body>
-    <div class="header">
-        <h1>🛡️ Comprehensive MSSP Report</h1>
-        <div class="metadata">
-            <strong>{org.get('name', 'N/A')}</strong> |
-            Generated: {meta['generated_at']} |
-            Period: {meta['start_date']} to {meta['end_date']} ({meta['time_range_days']} days)
-        </div>
-    </div>
-
-    <div class="card">
-        <h2>📊 Key Metrics Dashboard</h2>
-        <div class="stats-grid">
-            <div class="stat-box">
-                <div class="stat-label">Total Sensors</div>
-                <div class="stat-value">{sensors['total']}</div>
-            </div>
-            <div class="stat-box {'status-danger' if sensors['online_percentage'] < 80 else 'status-warning' if sensors['online_percentage'] < 95 else 'status-good'}">
-                <div class="stat-label">Online Sensors</div>
-                <div class="stat-value">{sensors['online']} <span style="font-size:0.5em">({sensors['online_percentage']}%)</span></div>
-            </div>
-            <div class="stat-box">
-                <div class="stat-label">Total Detections</div>
-                <div class="stat-value">{det.get('total', 0)}</div>
-            </div>
-            <div class="stat-box">
-                <div class="stat-label">Avg Detections/Day</div>
-                <div class="stat-value">{det.get('avg_per_day', 0)}</div>
-            </div>
-        </div>
-
-        {f'<div class="alert alert-danger"><strong>⚠️ Critical:</strong> Only {sensors["online_percentage"]}% of sensors are online. Immediate investigation required.</div>' if sensors['online_percentage'] < 80 else ''}
-        {f'<div class="alert alert-warning"><strong>⚠️ Warning:</strong> {sensors["online_percentage"]}% sensor availability is below optimal (95%).</div>' if 80 <= sensors['online_percentage'] < 95 else ''}
-    </div>
-
-    <div class="two-column">
-        <div class="card">
-            <h2>💻 Sensor Health by Platform</h2>
-            <table>
-                <tr>
-                    <th>Platform</th>
-                    <th>Total</th>
-                    <th>Online</th>
-                    <th>Offline</th>
-                    <th>Availability</th>
-                </tr>
-"""
-
-    for platform in sorted(sensors.get('by_platform', {}).keys(), key=str):
-        total = sensors['by_platform'][platform]
-        online = sensors['online_by_platform'].get(platform, 0)
-        offline = total - online
-        avail = round((online/total*100) if total > 0 else 0, 1)
-        status_class = 'status-good' if avail >= 95 else 'status-warning' if avail >= 80 else 'status-danger'
-
-        html += f"""                <tr>
-                    <td><strong>{platform}</strong></td>
-                    <td>{total}</td>
-                    <td>{online}</td>
-                    <td>{offline}</td>
-                    <td><span style="color: {'#28a745' if avail >= 95 else '#ffc107' if avail >= 80 else '#dc3545'}">{avail}%</span></td>
-                </tr>
-"""
-
-    html += """            </table>
-        </div>
-
-        <div class="card">
-            <h2>🔒 Detection Summary</h2>
-            <table>
-                <tr>
-                    <th>Metric</th>
-                    <th>Value</th>
-                </tr>
-                <tr>
-                    <td>Total Detections</td>
-                    <td><strong>{:,}</strong></td>
-                </tr>
-                <tr>
-                    <td>Average per Day</td>
-                    <td><strong>{}</strong></td>
-                </tr>
-                <tr>
-                    <td>Unique Categories</td>
-                    <td><strong>{}</strong></td>
-                </tr>
-                <tr>
-                    <td>Unique Rules Triggered</td>
-                    <td><strong>{}</strong></td>
-                </tr>
-            </table>
-        </div>
-    </div>
-""".format(
-        det.get('total', 0),
-        det.get('avg_per_day', 0),
-        len(det.get('by_category', {})),
-        len(det.get('top_rules', []))
+    # Get template directory
+    template_dir = os.path.join(
+        os.path.dirname(os.path.abspath(__file__)),
+        'jinja2',
+        template_format
     )
 
-    # Detection timeline chart
-    if det.get('by_day'):
-        html += """
-    <div class="card">
-        <h2>📈 Detection Timeline</h2>
-        <div class="chart-container">
-            <canvas id="detectionChart"></canvas>
-        </div>
-    </div>
-"""
+    # Setup Jinja2 environment
+    env = Environment(
+        loader=FileSystemLoader(template_dir),
+        trim_blocks=True,
+        lstrip_blocks=True
+    )
 
-    # Event volume chart
-    if event_chart_data and event_chart_data != '[]':
-        html += """
-    <div class="card">
-        <h2>📊 Sensor Event Volume Timeline</h2>
-        <div class="chart-container">
-            <canvas id="eventChart"></canvas>
-        </div>
-    </div>
-"""
+    # Add custom filters
+    env.filters['round'] = lambda x, decimals=1: round(x, decimals)
 
-    # Top detection rules
-    if det.get('top_rules'):
-        html += """
-    <div class="card">
-        <h2>🎯 Top Detection Rules</h2>
-        <table>
-            <tr>
-                <th>#</th>
-                <th>Rule Name</th>
-                <th>Detections</th>
-            </tr>
-"""
-        for i, (rule, count) in enumerate(det['top_rules'][:10], 1):
-            rule_display = rule if len(rule) <= 80 else rule[:77] + '...'
-            html += f"""            <tr>
-                <td>{i}</td>
-                <td>{rule_display}</td>
-                <td><strong>{count}</strong></td>
-            </tr>
-"""
-        html += """        </table>
-    </div>
-"""
+    # Load and render template
+    template = env.get_template('mssp_comprehensive.j2')
+    rendered_content = template.render(**data)
 
-    # Detection categories
-    if det.get('by_category'):
-        html += """
-    <div class="card">
-        <h2>📋 Detection Categories</h2>
-        <table>
-            <tr>
-                <th>Category</th>
-                <th>Count</th>
-                <th>Percentage</th>
-            </tr>
-"""
-        total_dets = det.get('total', 1)
-        for cat, count in sorted(det['by_category'].items(), key=lambda x: x[1], reverse=True):
-            pct = round((count / total_dets * 100), 1)
-            html += f"""            <tr>
-                <td><strong>{cat}</strong></td>
-                <td>{count}</td>
-                <td>{pct}%</td>
-            </tr>
-"""
-        html += """        </table>
-    </div>
-"""
+    # Convert to PDF if requested
+    if output_format == 'pdf':
+        try:
+            from weasyprint import HTML
+            pdf_bytes = HTML(string=rendered_content).write_pdf()
+            return pdf_bytes
+        except ImportError:
+            print("⚠️  Warning: weasyprint not installed. Install with: pip3 install weasyprint")
+            print("Returning HTML instead...")
+            return rendered_content
 
-    # Usage stats
-    if 'usage_summary' in data and 'error' not in data['usage_summary']:
-        usage = data['usage_summary']
-        totals = usage.get('totals', {})
-
-        html += f"""
-    <div class="card">
-        <h2>📈 Usage Statistics Summary</h2>
-        <div class="stats-grid">
-            <div class="stat-box">
-                <div class="stat-label">Total Events</div>
-                <div class="stat-value">{totals.get('total_events', 0):,}</div>
-            </div>
-            <div class="stat-box">
-                <div class="stat-label">Total Evaluations</div>
-                <div class="stat-value">{totals.get('total_evaluations', 0):,}</div>
-            </div>
-            <div class="stat-box">
-                <div class="stat-label">Total Output</div>
-                <div class="stat-value">{totals.get('total_output_gb', 0)} GB</div>
-            </div>
-            <div class="stat-box">
-                <div class="stat-label">Avg Events/Day</div>
-                <div class="stat-value">{int(totals.get('total_events', 0) / meta['time_range_days']):,}</div>
-            </div>
-        </div>
-    </div>
-"""
-
-    # Configuration
-    html += f"""
-    <div class="card">
-        <h2>⚙️ Configuration Overview</h2>
-        <div class="stats-grid">
-            <div class="stat-box">
-                <div class="stat-label">D&R Rules</div>
-                <div class="stat-value">{data.get('dr_rules', {}).get('total', 0)}</div>
-            </div>
-            <div class="stat-box">
-                <div class="stat-label">Outputs</div>
-                <div class="stat-value">{data.get('outputs', {}).get('total', 0)}</div>
-            </div>
-            <div class="stat-box">
-                <div class="stat-label">Tags</div>
-                <div class="stat-value">{data.get('tags', {}).get('total', 0)}</div>
-            </div>
-            <div class="stat-box">
-                <div class="stat-label">Users</div>
-                <div class="stat-value">{config.get('users', 0)}</div>
-            </div>
-            <div class="stat-box">
-                <div class="stat-label">API Keys</div>
-                <div class="stat-value">{config.get('api_keys', 0)}</div>
-            </div>
-"""
-
-    if 'false_positives' in data and 'error' not in data['false_positives']:
-        html += f"""            <div class="stat-box">
-                <div class="stat-label">FP Rules</div>
-                <div class="stat-value">{data['false_positives'].get('total', 0)}</div>
-            </div>
-"""
-
-    html += """        </div>
-    </div>
-
-    <div class="footer">
-        Generated by LimaCharlie MSSP Comprehensive Reporting Skill
-    </div>
-
-    <script>
-"""
-
-    # Add chart scripts if we have data
-    if detection_chart_data:
-        html += f"""
-        // Detection Timeline Chart
-        const detectionData = {detection_chart_data};
-        const detectionCtx = document.getElementById('detectionChart');
-        if (detectionCtx) {{
-            new Chart(detectionCtx, {{
-                type: 'line',
-                data: {{
-                    labels: detectionData.map(d => d.date),
-                    datasets: [{{
-                        label: 'Detections',
-                        data: detectionData.map(d => d.value),
-                        borderColor: '#dc3545',
-                        backgroundColor: 'rgba(220, 53, 69, 0.1)',
-                        tension: 0.4,
-                        fill: true
-                    }}]
-                }},
-                options: {{
-                    responsive: true,
-                    maintainAspectRatio: false,
-                    plugins: {{
-                        legend: {{
-                            display: true,
-                            position: 'top'
-                        }}
-                    }},
-                    scales: {{
-                        y: {{
-                            beginAtZero: true
-                        }}
-                    }}
-                }}
-            }});
-        }}
-"""
-
-    if event_chart_data and event_chart_data != '[]':
-        html += f"""
-        // Event Volume Chart
-        const eventData = {event_chart_data};
-        const eventCtx = document.getElementById('eventChart');
-        if (eventCtx) {{
-            new Chart(eventCtx, {{
-                type: 'bar',
-                data: {{
-                    labels: eventData.map(d => d.date),
-                    datasets: [{{
-                        label: 'Sensor Events',
-                        data: eventData.map(d => d.value),
-                        backgroundColor: '#667eea',
-                        borderColor: '#764ba2',
-                        borderWidth: 1
-                    }}]
-                }},
-                options: {{
-                    responsive: true,
-                    maintainAspectRatio: false,
-                    plugins: {{
-                        legend: {{
-                            display: true,
-                            position: 'top'
-                        }}
-                    }},
-                    scales: {{
-                        y: {{
-                            beginAtZero: true
-                        }}
-                    }}
-                }}
-            }});
-        }}
-"""
-
-    html += """
-    </script>
-</body>
-</html>
-"""
-
-    return html
+    return rendered_content
 
 
+# Legacy function stubs removed - now using Jinja2 templates
+# The old format_markdown and format_html functions have been replaced
+# with the render_report function above using Mermaid for all visualizations
 if __name__ == '__main__':
     import sys
 
     if len(sys.argv) < 2:
         print("Usage: python mssp_comprehensive_report.py <OID> [days] [format]")
+        print("  format: html (default), markdown, pdf, or json")
         print("Example: python mssp_comprehensive_report.py 8cbe27f4-bfa1-4afb-ba19-138cd51389cd 7 html")
         sys.exit(1)
 
@@ -987,13 +439,30 @@ if __name__ == '__main__':
     days = int(sys.argv[2]) if len(sys.argv) > 2 else 7
     fmt = sys.argv[3] if len(sys.argv) > 3 else 'html'
 
+    # Validate format
+    if fmt not in ['html', 'markdown', 'pdf', 'json']:
+        print(f"Error: Invalid format '{fmt}'. Must be html, markdown, pdf, or json")
+        sys.exit(1)
+
+    # Generate report (PDF conversion handled by render_report function)
     report = generate_mssp_report(oid, days, fmt)
 
-    # Save to file
-    ext = 'html' if fmt == 'html' else 'md' if fmt == 'markdown' else 'json'
-    filename = f'mssp_report_{datetime.now().strftime("%Y%m%d_%H%M%S")}.{ext}'
+    # Determine project root and reports directory
+    script_dir = os.path.dirname(os.path.abspath(__file__))
+    project_root = os.path.abspath(os.path.join(script_dir, '../../../..'))
+    reports_dir = os.path.join(project_root, 'reports')
 
-    with open(filename, 'w') as f:
+    # Create reports directory if it doesn't exist
+    os.makedirs(reports_dir, exist_ok=True)
+
+    # Save to file
+    ext = 'html' if fmt == 'html' else 'md' if fmt == 'markdown' else 'pdf' if fmt == 'pdf' else 'json'
+    filename = f'mssp_report_{datetime.now().strftime("%Y%m%d_%H%M%S")}.{ext}'
+    filepath = os.path.join(reports_dir, filename)
+
+    # Write binary for PDF, text for others
+    mode = 'wb' if isinstance(report, bytes) else 'w'
+    with open(filepath, mode) as f:
         f.write(report)
 
-    print(f"\n✓ Report saved to: {filename}")
+    print(f"\n✓ Report saved to: {filepath}")
